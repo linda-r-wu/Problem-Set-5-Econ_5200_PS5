@@ -395,3 +395,82 @@ value_report = pd.DataFrame(value_rows)
 
 print("\ntargeting performance against simulated truth")
 print(value_report.round(3).to_string(index=False))
+
+*Version 3 prompt:*
+why doesnt it work:
+
+---------------------------------------------------------------------------
+NameError                                 Traceback (most recent call last)
+/tmp/ipykernel_24753/2410561809.py in <cell line: 0>()      17 # fit both learners without giving them the true effects      18 learners = { ---> 19     strategy: RetentionUplift(strategy, make_uplift_model()).fit(      20         training_X,      21         training_treatment,
+NameError: name 'RetentionUplift' is not defined
+
+*Reply:*
+the code calls RetentionUplift and make_uplift_model, but neither is defined in the cell you pasted. my revised code depended on definitions from the first version.
+
+paste this above # use only the recorded features... in your existing cell, then run the whole cell:
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.base import clone
+from sklearn.ensemble import RandomForestClassifier
+
+# keep outcomes and simulated truth out of the features
+blocked = {
+    "discount", "churn", "effect", "p_no_discount", "p_discount",
+    "churn_no_discount", "churn_discount"
+}
+assert not blocked.intersection(features)
+
+training_X = train[features].copy()
+evaluation_X = test[features].copy()
+
+evaluation_treatment = test["discount"].to_numpy()
+evaluation_outcome = test["churn"].to_numpy()
+
+# reuse the preprocessing from the churn pipeline
+def make_model():
+    return Pipeline([
+        ("prep", clone(chosen_model["prep"])),
+        ("model", RandomForestClassifier(
+            n_estimators=300,
+            min_samples_leaf=50,
+            max_features=1.0,
+            random_state=42,
+            n_jobs=-1
+        ))
+    ])
+
+from sklearn.pipeline import Pipeline
+
+# t-learner: fit separate control and discount models
+control = train["discount"] == 0
+treated = train["discount"] == 1
+
+control_model = make_model()
+control_model.fit(training_X.loc[control], train.loc[control, "churn"])
+
+treated_model = make_model()
+treated_model.fit(training_X.loc[treated], train.loc[treated, "churn"])
+
+t_effect = (
+    control_model.predict_proba(evaluation_X)[:, 1]
+    - treated_model.predict_proba(evaluation_X)[:, 1]
+)
+
+# s-learner: add discount as a numeric feature
+s_model = make_model()
+s_model["prep"].transformers.append(
+    ("discount", "passthrough", ["discount"])
+)
+s_model.fit(
+    training_X.assign(discount=train["discount"]),
+    train["churn"]
+)
+
+s_effect = (
+    s_model.predict_proba(evaluation_X.assign(discount=0))[:, 1]
+    - s_model.predict_proba(evaluation_X.assign(discount=1))[:, 1]
+)
+
